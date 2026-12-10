@@ -2,7 +2,11 @@ module use-to-vps
 
 go 1.27.4
 
-require github.com/shirou/gopsutil/v4 v4.26.11
+require (
+	github.com/golang-jwt/jwt/v5 v5.4.0
+	github.com/joho/godotenv v1.5.1
+	github.com/shirou/gopsutil/v4 v4.26.11
+)
 
 require (
 	github.com/ebitengine/purego v0.11.3 // indirect

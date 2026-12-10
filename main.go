@@ -1,4 +1,3 @@
-
 package main
 
 import (
@@ -9,12 +8,15 @@ import (
 	"log"
 	"net"
 	"net/http"
+	"net/url"
 	"os/exec"
 	"runtime"
 	"strconv"
 	"strings"
 	"sync"
 	"time"
+
+	githubapp "use-to-vps/internal/github"
 
 	"github.com/shirou/gopsutil/v4/cpu"
 	"github.com/shirou/gopsutil/v4/disk"
@@ -23,7 +25,6 @@ import (
 
 const address = "127.0.0.1:8080"
 
-// React production files
 //go:embed public/dist
 var publicFiles embed.FS
 
@@ -55,20 +56,32 @@ var (
 	mu       sync.RWMutex
 	current  Metrics
 	history  []Sample
-	maxItems = 86400 // Maksimal 24 jam data per detik
+	maxItems = 86400
+
+	githubConfig         *githubapp.Config
+	githubMu             sync.RWMutex
+	githubInstallationID int64
 )
 
 func main() {
-	// Mulai monitoring otomatis.
+	var err error
+
+	githubConfig, err = githubapp.LoadConfig()
+	if err != nil {
+		log.Fatalf("Konfigurasi GitHub gagal: %v", err)
+	}
+
 	go startMonitoring()
 
 	mux := http.NewServeMux()
 
-	// API
 	mux.HandleFunc("/api/metrics", metricsHandler)
 	mux.HandleFunc("/api/history", historyHandler)
 
-	// React frontend
+	mux.HandleFunc("/api/github/connect", githubConnectHandler)
+	mux.HandleFunc("/api/github/callback", githubCallbackHandler)
+	mux.HandleFunc("/api/github/repositories", githubRepositoriesHandler)
+
 	staticFiles, err := fs.Sub(publicFiles, "public/dist")
 	if err != nil {
 		log.Fatal(err)
@@ -88,7 +101,6 @@ func main() {
 		}
 
 		if _, err := fs.Stat(staticFiles, name); err != nil {
-			// Biarkan browser menangani route React.
 			if strings.Contains(name, ".") {
 				http.NotFound(w, r)
 				return
@@ -104,32 +116,30 @@ func main() {
 		log.Fatalf("Gagal menjalankan server: %v", err)
 	}
 
-	url := "http://" + address
-	log.Printf("Use To VPS berjalan di %s", url)
+	serverURL := "http://" + address
+	log.Printf("Use To VPS berjalan di %s", serverURL)
 
 	go func() {
 		time.Sleep(300 * time.Millisecond)
-		if err := openBrowser(url); err != nil {
-			log.Printf("Buka browser secara manual: %s", url)
+		if err := openBrowser(serverURL); err != nil {
+			log.Printf("Buka browser secara manual: %s", serverURL)
 		}
 	}()
 
 	server := &http.Server{
-		Handler: mux,
+		Handler:           mux,
+		ReadHeaderTimeout: 10 * time.Second,
 	}
 
-	if err := server.Serve(listener); err != nil &&
-		err != http.ErrServerClosed {
+	if err := server.Serve(listener); err != nil && err != http.ErrServerClosed {
 		log.Fatal(err)
 	}
 }
 
-// Monitoring collector
 func startMonitoring() {
 	ticker := time.NewTicker(time.Second)
 	defer ticker.Stop()
 
-	// Ambil data pertama langsung.
 	collectMetrics()
 
 	for range ticker.C {
@@ -137,11 +147,9 @@ func startMonitoring() {
 	}
 }
 
-// Membaca kondisi sistem sebenarnya.
 func collectMetrics() {
 	var result Metrics
 
-	// RAM
 	ram, err := mem.VirtualMemory()
 	if err == nil {
 		result.RAM = Resource{
@@ -152,7 +160,6 @@ func collectMetrics() {
 		}
 	}
 
-	// CPU
 	cpuUsage, err := cpu.Percent(0, false)
 	if err == nil && len(cpuUsage) > 0 {
 		status := "Idle"
@@ -167,10 +174,8 @@ func collectMetrics() {
 		}
 	}
 
-	// GPU: hanya membaca NVIDIA yang didukung nvidia-smi.
 	result.GPU = readGPU()
 
-	// Storage
 	storage, err := disk.Usage("/")
 	if err == nil {
 		result.Storage = Resource{
@@ -199,7 +204,6 @@ func collectMetrics() {
 	mu.Unlock()
 }
 
-// Deteksi GPU aktual.
 func readGPU() Resource {
 	result := Resource{
 		Usage:  0,
@@ -239,7 +243,6 @@ func readGPU() Resource {
 	}
 }
 
-// API: kondisi resource terbaru.
 func metricsHandler(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet {
 		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
@@ -254,7 +257,6 @@ func metricsHandler(w http.ResponseWriter, r *http.Request) {
 	json.NewEncoder(w).Encode(data)
 }
 
-// API: histori grafik.
 func historyHandler(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet {
 		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
@@ -270,7 +272,80 @@ func historyHandler(w http.ResponseWriter, r *http.Request) {
 	json.NewEncoder(w).Encode(data)
 }
 
-func openBrowser(url string) error {
+func githubConnectHandler(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+
+	installURL := "https://github.com/apps/" +
+		url.PathEscape(githubConfig.AppSlug) +
+		"/installations/new"
+
+	http.Redirect(w, r, installURL, http.StatusFound)
+}
+
+func githubCallbackHandler(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+
+	installationID, err := strconv.ParseInt(
+		r.URL.Query().Get("installation_id"),
+		10,
+		64,
+	)
+	if err != nil || installationID <= 0 {
+		http.Error(w, "Installation ID tidak valid", http.StatusBadRequest)
+		return
+	}
+
+	if err := githubapp.ValidateInstallation(githubConfig, installationID); err != nil {
+		log.Printf("Validasi GitHub gagal: %v", err)
+		http.Error(w, "Instalasi GitHub tidak valid", http.StatusForbidden)
+		return
+	}
+
+	githubMu.Lock()
+	githubInstallationID = installationID
+	githubMu.Unlock()
+
+	http.Redirect(w, r, "/project?github=connected", http.StatusFound)
+}
+
+func githubRepositoriesHandler(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+
+	githubMu.RLock()
+	installationID := githubInstallationID
+	githubMu.RUnlock()
+
+	if installationID == 0 {
+		http.Error(w, "GitHub belum terhubung", http.StatusConflict)
+		return
+	}
+
+	repositories, err := githubapp.ListRepositories(
+		githubConfig,
+		installationID,
+	)
+	if err != nil {
+		log.Printf("Gagal mengambil repository: %v", err)
+		http.Error(w, "Gagal mengambil repository GitHub", http.StatusBadGateway)
+		return
+	}
+
+	w.Header().Set("Content-Type", "application/json")
+	json.NewEncoder(w).Encode(map[string]interface{}{
+		"repositories": repositories,
+	})
+}
+
+func openBrowser(targetURL string) error {
 	var command *exec.Cmd
 
 	switch runtime.GOOS {
@@ -278,12 +353,12 @@ func openBrowser(url string) error {
 		command = exec.Command(
 			"rundll32",
 			"url.dll,FileProtocolHandler",
-			url,
+			targetURL,
 		)
 	case "darwin":
-		command = exec.Command("open", url)
+		command = exec.Command("open", targetURL)
 	default:
-		command = exec.Command("xdg-open", url)
+		command = exec.Command("xdg-open", targetURL)
 	}
 
 	if err := command.Start(); err != nil {

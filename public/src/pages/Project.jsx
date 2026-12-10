@@ -1,127 +1,265 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import {
   FolderGit2,
-  FolderPlus,
   GitBranch,
   Search,
-  MoreHorizontal,
   RefreshCw,
-  Settings2,
   Trash2,
-  ExternalLink,
-  Code2,
-  Clock3,
-  X,
-  Check,
   Plus,
-  Terminal,
   HardDrive,
-  ArrowUpRight,
-  Folder,
+  X,
   Link2,
   AlertCircle,
+  ExternalLink,
+  LoaderCircle,
+  CheckCircle2,
+  ArrowRight,
+  Lock,
+  Globe,
 } from "lucide-react";
 
-function Project() {
-  const [projects, setProjects] = useState([
-    {
-      id: 1,
-      name: "use-to-vps",
-      description: "VPS monitoring and management dashboard",
-      path: "/opt/chanthecno/projects/use-to-vps",
-      repository: "candripanjaitan16/use-to-vps",
-      branch: "main",
-      status: "Connected",
-      language: "Go",
-      updated: "Active project",
-    },
-    {
-      id: 2,
-      name: "thecnomino",
-      description: "AI Customer Service Platform",
-      path: "/opt/chanthecno/projects/thecnomino",
-      repository: "",
-      branch: "",
-      status: "Not Connected",
-      language: "Go",
-      updated: "Not synchronized",
-    },
-  ]);
+const API = "/api/github";
+const GitHubIcon = GitBranch;
 
+function Project() {
+  const [projects, setProjects] = useState([]);
+  const [repositories, setRepositories] = useState([]);
   const [search, setSearch] = useState("");
+  const [repoSearch, setRepoSearch] = useState("");
   const [showCreate, setShowCreate] = useState(false);
   const [showConnect, setShowConnect] = useState(false);
-  const [selectedProject, setSelectedProject] = useState(null);
   const [projectName, setProjectName] = useState("");
   const [description, setDescription] = useState("");
-  const [repository, setRepository] = useState("");
+  const [selectedProject, setSelectedProject] = useState(null);
+  const [selectedRepository, setSelectedRepository] = useState(null);
+  const [githubConnected, setGithubConnected] = useState(false);
+  const [loading, setLoading] = useState(false);
+  const [checking, setChecking] = useState(true);
+  const [error, setError] = useState("");
+  const [success, setSuccess] = useState("");
 
-  const filteredProjects = projects.filter((project) =>
-    project.name.toLowerCase().includes(search.toLowerCase()),
-  );
+  const loadRepositories = async () => {
+    setLoading(true);
+    setError("");
+
+    try {
+      const response = await fetch(`${API}/repositories`);
+
+      if (response.status === 409) {
+        setGithubConnected(false);
+        setRepositories([]);
+        return false;
+      }
+
+      if (!response.ok) {
+        throw new Error("Gagal mengambil repository GitHub.");
+      }
+
+      const data = await response.json();
+
+      setRepositories(data.repositories || []);
+      setGithubConnected(true);
+      return true;
+    } catch (err) {
+      setError(err.message || "Terjadi kesalahan koneksi.");
+      return false;
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    const initialize = async () => {
+      const params = new URLSearchParams(window.location.search);
+      const connected = params.get("github") === "connected";
+
+      if (connected) {
+        setSuccess("GitHub berhasil dihubungkan.");
+        window.history.replaceState({}, "", "/project");
+      }
+
+      await loadRepositories();
+      setChecking(false);
+    };
+
+    initialize();
+  }, []);
+
+  const connectGitHub = () => {
+    window.location.href = `${API}/connect`;
+  };
 
   const createProject = (e) => {
     e.preventDefault();
 
     if (!projectName.trim()) return;
 
-    const newProject = {
+    const name = projectName.trim();
+
+    if (projects.some((project) => project.name === name)) {
+      setError("Nama project sudah digunakan.");
+      return;
+    }
+
+    const project = {
       id: Date.now(),
-      name: projectName.trim(),
+      name,
       description: description.trim() || "No description provided",
-      path: `/opt/chanthecno/projects/${projectName.trim()}`,
-      repository: "",
+      path: `/opt/chanthecno/projects/${name}`,
+      repository: null,
       branch: "",
-      status: "Not Connected",
       language: "Unknown",
-      updated: "Just created",
+      status: "Not Connected",
     };
 
-    setProjects((current) => [newProject, ...current]);
+    setProjects((current) => [project, ...current]);
     setProjectName("");
     setDescription("");
+    setError("");
     setShowCreate(false);
   };
 
-  const connectRepository = (e) => {
-    e.preventDefault();
+  const openConnect = async (project) => {
+    setSelectedProject(project);
+    setSelectedRepository(null);
+    setRepoSearch("");
+    setError("");
+    setShowConnect(true);
 
-    if (!selectedProject || !repository.trim()) return;
+    if (!githubConnected) {
+      await loadRepositories();
+    }
+  };
+
+  const saveRepository = () => {
+    if (!selectedProject || !selectedRepository) return;
 
     setProjects((current) =>
       current.map((project) =>
         project.id === selectedProject.id
           ? {
               ...project,
-              repository: repository.trim(),
-              branch: "main",
+              repository: selectedRepository.full_name,
+              repositoryUrl: selectedRepository.html_url,
+              cloneUrl: selectedRepository.clone_url,
+              branch: selectedRepository.default_branch,
+              language: selectedRepository.language || "Unknown",
               status: "Connected",
-              updated: "Repository configured",
             }
           : project,
       ),
     );
 
-    setRepository("");
-    setSelectedProject(null);
     setShowConnect(false);
-  };
-
-  const openConnect = (project) => {
-    setSelectedProject(project);
-    setRepository(project.repository);
-    setShowConnect(true);
+    setSelectedProject(null);
+    setSelectedRepository(null);
+    setSuccess("Repository berhasil dihubungkan ke project.");
   };
 
   const deleteProject = (id) => {
-    const confirmed = window.confirm(
-      "Are you sure you want to remove this project from the dashboard?",
-    );
-
-    if (!confirmed) return;
+    if (!window.confirm("Hapus project dari dashboard?")) return;
 
     setProjects((current) => current.filter((project) => project.id !== id));
   };
+
+  const filteredProjects = projects.filter((project) =>
+    project.name.toLowerCase().includes(search.toLowerCase()),
+  );
+
+  const filteredRepositories = repositories.filter((repository) =>
+    repository.full_name.toLowerCase().includes(repoSearch.toLowerCase()),
+  );
+
+  if (checking) {
+    return (
+      <div className="min-h-screen bg-[#080d18] text-white flex items-center justify-center">
+        <div className="text-center">
+          <LoaderCircle
+            size={30}
+            className="animate-spin mx-auto text-blue-400 mb-4"
+          />
+          <p className="text-sm text-slate-400">
+            Checking GitHub connection...
+          </p>
+        </div>
+      </div>
+    );
+  }
+
+  if (!githubConnected) {
+    return (
+      <div className="min-h-screen bg-[#080d18] text-white px-8 py-8">
+        <div className="max-w-[1200px] mx-auto">
+          <div className="flex items-center gap-2 text-xs text-slate-500 mb-10">
+            <span>Workspace</span>
+            <span>/</span>
+            <span className="text-blue-400">Projects</span>
+          </div>
+
+          <div className="min-h-[70vh] flex items-center justify-center">
+            <div className="max-w-lg w-full text-center">
+              <div className="w-20 h-20 rounded-2xl bg-[#111a2a] border border-[#263247] flex items-center justify-center mx-auto mb-7">
+                <GitHubIcon size={38} className="text-white" />
+              </div>
+
+              <h1 className="text-2xl font-semibold tracking-tight">
+                Connect your GitHub account
+              </h1>
+
+              <p className="text-sm text-slate-400 leading-7 mt-4">
+                Connect your GitHub account to import repositories and deploy
+                your projects directly to your VPS.
+              </p>
+
+              <button
+                onClick={connectGitHub}
+                className="mt-8 w-full sm:w-auto inline-flex items-center justify-center gap-3 px-7 py-3.5 rounded-lg bg-white text-black hover:bg-slate-200 font-medium text-sm transition"
+              >
+                <GitHubIcon size={18} />
+                Connect GitHub
+                <ArrowRight size={16} />
+              </button>
+
+              {error && (
+                <div className="mt-6 flex items-center justify-center gap-2 text-sm text-red-400">
+                  <AlertCircle size={16} />
+                  {error}
+                </div>
+              )}
+
+              <button
+                onClick={async () => {
+                  const connected = await loadRepositories();
+                  if (!connected) setError("GitHub belum terhubung.");
+                }}
+                className="mt-5 block mx-auto text-xs text-slate-500 hover:text-white transition"
+              >
+                Already connected? Check again
+              </button>
+
+              <div className="grid grid-cols-2 gap-3 mt-12 text-left">
+                <div className="p-4 rounded-xl bg-[#101827] border border-[#1e2a3d]">
+                  <Lock size={18} className="text-blue-400 mb-3" />
+                  <p className="text-xs font-medium">Secure Connection</p>
+                  <p className="text-[11px] text-slate-500 mt-1">
+                    Access through GitHub App permissions.
+                  </p>
+                </div>
+
+                <div className="p-4 rounded-xl bg-[#101827] border border-[#1e2a3d]">
+                  <HardDrive size={18} className="text-blue-400 mb-3" />
+                  <p className="text-xs font-medium">Your VPS</p>
+                  <p className="text-[11px] text-slate-500 mt-1">
+                    Manage deployments on your own server.
+                  </p>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    );
+  }
 
   return (
     <div className="min-h-screen bg-[#080d18] text-white px-8 py-8">
@@ -145,15 +283,21 @@ function Project() {
 
           <div className="flex items-center gap-3">
             <button
-              onClick={() => setShowConnect(true)}
+              onClick={async () => {
+                const connected = await loadRepositories();
+                if (!connected) setError("GitHub connection is unavailable.");
+              }}
               className="flex items-center gap-2 px-4 py-2.5 rounded-lg border border-[#263247] bg-[#111a2a] hover:bg-[#182438] text-sm text-slate-300 transition"
             >
-              <GitBranch size={16} />
-              Connect GitHub
+              <RefreshCw size={15} />
+              Refresh
             </button>
 
             <button
-              onClick={() => setShowCreate(true)}
+              onClick={() => {
+                setError("");
+                setShowCreate(true);
+              }}
               className="flex items-center gap-2 px-4 py-2.5 rounded-lg bg-blue-600 hover:bg-blue-500 text-sm font-medium transition"
             >
               <Plus size={17} />
@@ -161,6 +305,25 @@ function Project() {
             </button>
           </div>
         </div>
+
+        {success && (
+          <div className="mb-5 flex items-center justify-between rounded-lg border border-emerald-500/20 bg-emerald-500/5 px-4 py-3 text-sm text-emerald-400">
+            <div className="flex items-center gap-2">
+              <CheckCircle2 size={17} />
+              {success}
+            </div>
+            <button onClick={() => setSuccess("")}>
+              <X size={16} />
+            </button>
+          </div>
+        )}
+
+        {error && (
+          <div className="mb-5 flex items-center gap-2 rounded-lg border border-red-500/20 bg-red-500/5 px-4 py-3 text-sm text-red-400">
+            <AlertCircle size={17} />
+            {error}
+          </div>
+        )}
 
         <div className="grid grid-cols-4 gap-4 mb-8">
           {[
@@ -171,32 +334,27 @@ function Project() {
             },
             {
               label: "Connected Repositories",
-              value: projects.filter((p) => p.status === "Connected").length,
+              value: projects.filter((p) => p.repository).length,
               icon: GitBranch,
             },
             {
-              label: "Active Branches",
-              value: projects.filter((p) => p.branch).length,
-              icon: GitBranch,
+              label: "Available Repositories",
+              value: repositories.length,
+              icon: GitHubIcon,
             },
-            {
-              label: "Project Workspace",
-              value: "Available",
-              icon: HardDrive,
-            },
-          ].map((item, index) => {
+            { label: "GitHub Status", value: "Connected", icon: HardDrive },
+          ].map((item) => {
             const Icon = item.icon;
 
             return (
               <div
-                key={index}
+                key={item.label}
                 className="bg-[#101827] border border-[#1e2a3d] rounded-xl p-5"
               >
                 <div className="flex items-center justify-between">
                   <p className="text-xs text-slate-500">{item.label}</p>
                   <Icon size={17} className="text-slate-500" />
                 </div>
-
                 <h2 className="text-xl font-semibold mt-4">{item.value}</h2>
               </div>
             );
@@ -217,7 +375,6 @@ function Project() {
                 size={15}
                 className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-500"
               />
-
               <input
                 value={search}
                 onChange={(e) => setSearch(e.target.value)}
@@ -234,8 +391,8 @@ function Project() {
                   <th className="px-5 py-4 font-medium">Project</th>
                   <th className="px-5 py-4 font-medium">Repository</th>
                   <th className="px-5 py-4 font-medium">Branch</th>
+                  <th className="px-5 py-4 font-medium">Language</th>
                   <th className="px-5 py-4 font-medium">Status</th>
-                  <th className="px-5 py-4 font-medium">Location</th>
                   <th className="px-5 py-4 font-medium text-right">Actions</th>
                 </tr>
               </thead>
@@ -248,10 +405,9 @@ function Project() {
                   >
                     <td className="px-5 py-5">
                       <div className="flex items-center gap-3">
-                        <div className="w-10 h-10 rounded-lg bg-blue-500/10 border border-blue-500/10 flex items-center justify-center">
+                        <div className="w-10 h-10 rounded-lg bg-blue-500/10 flex items-center justify-center">
                           <FolderGit2 size={19} className="text-blue-400" />
                         </div>
-
                         <div>
                           <p className="text-sm font-medium">{project.name}</p>
                           <p className="text-xs text-slate-500 mt-1">
@@ -263,10 +419,16 @@ function Project() {
 
                     <td className="px-5 py-5">
                       {project.repository ? (
-                        <div className="flex items-center gap-2 text-xs text-slate-300">
-                          <GitBranch size={14} className="text-slate-500" />
+                        <a
+                          href={project.repositoryUrl}
+                          target="_blank"
+                          rel="noreferrer"
+                          className="flex items-center gap-2 text-xs text-blue-400 hover:text-blue-300"
+                        >
+                          <GitBranch size={14} />
                           {project.repository}
-                        </div>
+                          <ExternalLink size={12} />
+                        </a>
                       ) : (
                         <span className="text-xs text-slate-600">
                           No repository
@@ -274,24 +436,16 @@ function Project() {
                       )}
                     </td>
 
-                    <td className="px-5 py-5">
-                      {project.branch ? (
-                        <div className="flex items-center gap-2 text-xs text-slate-400">
-                          <GitBranch size={14} />
-                          {project.branch}
-                        </div>
-                      ) : (
-                        <span className="text-xs text-slate-600">—</span>
-                      )}
+                    <td className="px-5 py-5 text-xs text-slate-400">
+                      {project.branch || "—"}
+                    </td>
+                    <td className="px-5 py-5 text-xs text-slate-400">
+                      {project.language}
                     </td>
 
                     <td className="px-5 py-5">
                       <span
-                        className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md text-[10px] ${
-                          project.status === "Connected"
-                            ? "bg-emerald-500/10 text-emerald-400"
-                            : "bg-amber-500/10 text-amber-400"
-                        }`}
+                        className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md text-[10px] ${project.status === "Connected" ? "bg-emerald-500/10 text-emerald-400" : "bg-amber-500/10 text-amber-400"}`}
                       >
                         <span className="w-1.5 h-1.5 rounded-full bg-current" />
                         {project.status}
@@ -299,37 +453,21 @@ function Project() {
                     </td>
 
                     <td className="px-5 py-5">
-                      <div className="flex items-center gap-2 text-xs text-slate-500">
-                        <Folder size={14} />
-                        {project.path}
-                      </div>
-                    </td>
-
-                    <td className="px-5 py-5">
                       <div className="flex items-center justify-end gap-2">
                         <button
                           onClick={() => openConnect(project)}
-                          title="Connect Git"
+                          title="Connect Repository"
                           className="p-2 rounded-lg text-slate-400 hover:text-blue-400 hover:bg-blue-500/10 transition"
                         >
                           <Link2 size={16} />
                         </button>
-
                         <button
                           title="Git Pull"
                           disabled={!project.repository}
-                          className="p-2 rounded-lg text-slate-400 hover:text-emerald-400 hover:bg-emerald-500/10 disabled:opacity-30 transition"
+                          className="p-2 rounded-lg text-slate-400 hover:text-emerald-400 disabled:opacity-30 transition"
                         >
                           <RefreshCw size={16} />
                         </button>
-
-                        <button
-                          title="Project Settings"
-                          className="p-2 rounded-lg text-slate-400 hover:text-white hover:bg-white/5 transition"
-                        >
-                          <Settings2 size={16} />
-                        </button>
-
                         <button
                           onClick={() => deleteProject(project.id)}
                           title="Remove Project"
@@ -366,36 +504,10 @@ function Project() {
             <p className="text-xs text-slate-500">
               Showing {filteredProjects.length} of {projects.length} projects
             </p>
-
             <div className="flex items-center gap-2 text-xs text-slate-500">
               <HardDrive size={14} />
               VPS Workspace
             </div>
-          </div>
-        </div>
-
-        <div className="grid grid-cols-2 gap-4 mt-6">
-          <div className="bg-[#101827] border border-[#1e2a3d] rounded-xl p-5">
-            <div className="flex items-center gap-3 mb-3">
-              <Terminal size={17} className="text-blue-400" />
-              <h3 className="text-sm font-medium">Git Integration</h3>
-            </div>
-
-            <p className="text-xs text-slate-500 leading-relaxed">
-              Connect your GitHub repositories and manage source code directly
-              from your VPS workspace.
-            </p>
-          </div>
-
-          <div className="bg-[#101827] border border-[#1e2a3d] rounded-xl p-5">
-            <div className="flex items-center gap-3 mb-3">
-              <HardDrive size={17} className="text-emerald-400" />
-              <h3 className="text-sm font-medium">Project Storage</h3>
-            </div>
-
-            <p className="text-xs text-slate-500 leading-relaxed">
-              All projects will be organized inside a dedicated VPS directory.
-            </p>
           </div>
         </div>
       </div>
@@ -407,13 +519,7 @@ function Project() {
             className="w-full max-w-md bg-[#111a2a] border border-[#263247] rounded-2xl p-6 shadow-2xl"
           >
             <div className="flex items-center justify-between mb-6">
-              <div>
-                <h2 className="text-lg font-semibold">Create Project</h2>
-                <p className="text-xs text-slate-500 mt-1">
-                  Create a new project workspace.
-                </p>
-              </div>
-
+              <h2 className="text-lg font-semibold">Create Project</h2>
               <button
                 type="button"
                 onClick={() => setShowCreate(false)}
@@ -426,21 +532,18 @@ function Project() {
             <label className="block text-xs text-slate-400 mb-2">
               Project Name
             </label>
-
             <input
               value={projectName}
               onChange={(e) => setProjectName(e.target.value)}
               placeholder="my-project"
               required
               pattern="[A-Za-z0-9_-]+"
-              title="Use letters, numbers, hyphens, and underscores only."
               className="w-full bg-[#0b1220] border border-[#263247] rounded-lg px-3 py-3 text-sm outline-none focus:border-blue-500 mb-5"
             />
 
             <label className="block text-xs text-slate-400 mb-2">
               Description
             </label>
-
             <textarea
               value={description}
               onChange={(e) => setDescription(e.target.value)}
@@ -449,25 +552,16 @@ function Project() {
               className="w-full resize-none bg-[#0b1220] border border-[#263247] rounded-lg px-3 py-3 text-sm outline-none focus:border-blue-500 mb-5"
             />
 
-            <div className="flex items-center gap-2 p-3 rounded-lg bg-blue-500/5 border border-blue-500/10 mb-6">
-              <Folder size={16} className="text-blue-400" />
-              <div>
-                <p className="text-[11px] text-slate-400">Project location</p>
-                <p className="text-xs text-slate-300 mt-1">
-                  /opt/chanthecno/projects/{projectName || "project-name"}
-                </p>
-              </div>
-            </div>
+            {error && <p className="text-xs text-red-400 mb-4">{error}</p>}
 
             <div className="flex justify-end gap-3">
               <button
                 type="button"
                 onClick={() => setShowCreate(false)}
-                className="px-4 py-2.5 rounded-lg text-sm text-slate-400 hover:bg-white/5"
+                className="px-4 py-2.5 rounded-lg text-sm text-slate-400"
               >
                 Cancel
               </button>
-
               <button
                 type="submit"
                 className="px-4 py-2.5 rounded-lg bg-blue-600 hover:bg-blue-500 text-sm font-medium"
@@ -481,79 +575,137 @@ function Project() {
 
       {showConnect && (
         <div className="fixed inset-0 z-[100] bg-black/70 flex items-center justify-center p-5">
-          <form
-            onSubmit={connectRepository}
-            className="w-full max-w-md bg-[#111a2a] border border-[#263247] rounded-2xl p-6 shadow-2xl"
-          >
-            <div className="flex items-center justify-between mb-6">
+          <div className="w-full max-w-xl bg-[#111a2a] border border-[#263247] rounded-2xl p-6 shadow-2xl">
+            <div className="flex items-center justify-between mb-5">
               <div>
-                <h2 className="text-lg font-semibold">Connect Repository</h2>
+                <h2 className="text-lg font-semibold">
+                  Select GitHub Repository
+                </h2>
                 <p className="text-xs text-slate-500 mt-1">
-                  Connect a GitHub repository to your project.
+                  Choose a repository for {selectedProject?.name}.
                 </p>
               </div>
-
               <button
-                type="button"
-                onClick={() => {
-                  setShowConnect(false);
-                  setSelectedProject(null);
-                  setRepository("");
-                }}
+                onClick={() => setShowConnect(false)}
                 className="p-2 rounded-lg hover:bg-white/5 text-slate-400"
               >
                 <X size={18} />
               </button>
             </div>
 
-            {selectedProject && (
-              <div className="mb-5 p-3 rounded-lg bg-[#0b1220] border border-[#263247]">
-                <p className="text-[11px] text-slate-500">Selected project</p>
-                <p className="text-sm mt-1">{selectedProject.name}</p>
+            {!githubConnected ? (
+              <div className="py-10 text-center">
+                <GitHubIcon size={35} className="mx-auto text-slate-500 mb-4" />
+                <p className="text-sm text-slate-300 mb-2">
+                  GitHub is not connected.
+                </p>
+                <button
+                  onClick={connectGitHub}
+                  className="mt-3 px-4 py-2.5 rounded-lg bg-blue-600 hover:bg-blue-500 text-sm"
+                >
+                  Connect GitHub
+                </button>
               </div>
+            ) : (
+              <>
+                <div className="relative mb-4">
+                  <Search
+                    size={15}
+                    className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-500"
+                  />
+                  <input
+                    value={repoSearch}
+                    onChange={(e) => setRepoSearch(e.target.value)}
+                    placeholder="Search GitHub repositories..."
+                    className="w-full bg-[#0b1220] border border-[#263247] rounded-lg pl-9 pr-3 py-3 text-sm outline-none focus:border-blue-500"
+                  />
+                </div>
+
+                {loading ? (
+                  <div className="py-12 text-center text-slate-400">
+                    <LoaderCircle
+                      size={25}
+                      className="animate-spin mx-auto mb-3"
+                    />
+                    <p className="text-xs">Loading repositories...</p>
+                  </div>
+                ) : error ? (
+                  <div className="py-8 text-center">
+                    <AlertCircle
+                      size={25}
+                      className="mx-auto text-red-400 mb-3"
+                    />
+                    <p className="text-sm text-red-400">{error}</p>
+                    <button
+                      onClick={loadRepositories}
+                      className="mt-4 px-4 py-2 rounded-lg bg-[#1b2940] text-xs"
+                    >
+                      Try Again
+                    </button>
+                  </div>
+                ) : (
+                  <div className="max-h-[340px] overflow-y-auto space-y-2">
+                    {filteredRepositories.map((repo) => (
+                      <button
+                        key={repo.id}
+                        onClick={() => setSelectedRepository(repo)}
+                        className={`w-full flex items-center justify-between gap-3 p-4 rounded-lg border text-left transition ${selectedRepository?.id === repo.id ? "border-blue-500 bg-blue-500/10" : "border-[#263247] bg-[#0b1220] hover:border-slate-500"}`}
+                      >
+                        <div className="min-w-0">
+                          <p className="text-sm font-medium truncate">
+                            {repo.full_name}
+                          </p>
+                          <p className="text-xs text-slate-500 mt-1">
+                            {repo.language || "Unknown"} · {repo.default_branch}{" "}
+                            · {repo.private ? "Private" : "Public"}
+                          </p>
+                        </div>
+                        {selectedRepository?.id === repo.id && (
+                          <CheckCircle2
+                            size={18}
+                            className="text-blue-400 shrink-0"
+                          />
+                        )}
+                      </button>
+                    ))}
+
+                    {filteredRepositories.length === 0 && (
+                      <div className="py-10 text-center text-xs text-slate-500">
+                        No repositories found.
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                <div className="flex justify-between items-center gap-3 mt-6">
+                  <button
+                    onClick={loadRepositories}
+                    disabled={loading}
+                    className="flex items-center gap-2 px-3 py-2.5 rounded-lg text-xs text-slate-400 hover:bg-white/5 disabled:opacity-40"
+                  >
+                    <RefreshCw size={14} />
+                    Refresh
+                  </button>
+
+                  <div className="flex gap-3">
+                    <button
+                      onClick={() => setShowConnect(false)}
+                      className="px-4 py-2.5 rounded-lg text-sm text-slate-400 hover:bg-white/5"
+                    >
+                      Cancel
+                    </button>
+                    <button
+                      onClick={saveRepository}
+                      disabled={!selectedRepository}
+                      className="px-4 py-2.5 rounded-lg bg-blue-600 hover:bg-blue-500 text-sm font-medium disabled:opacity-40"
+                    >
+                      Connect Repository
+                    </button>
+                  </div>
+                </div>
+              </>
             )}
-
-            <label className="block text-xs text-slate-400 mb-2">
-              Git Repository URL
-            </label>
-
-            <input
-              value={repository}
-              onChange={(e) => setRepository(e.target.value)}
-              placeholder="https://github.com/username/repository.git"
-              required
-              className="w-full bg-[#0b1220] border border-[#263247] rounded-lg px-3 py-3 text-sm outline-none focus:border-blue-500 mb-5"
-            />
-
-            <div className="flex items-start gap-2 p-3 rounded-lg bg-amber-500/5 border border-amber-500/10 mb-6">
-              <AlertCircle size={15} className="text-amber-400 mt-0.5" />
-              <p className="text-[11px] text-slate-400 leading-relaxed">
-                This is currently a frontend preview. Repository cloning and
-                authentication will be handled by the Go backend.
-              </p>
-            </div>
-
-            <div className="flex justify-end gap-3">
-              <button
-                type="button"
-                onClick={() => {
-                  setShowConnect(false);
-                  setSelectedProject(null);
-                  setRepository("");
-                }}
-                className="px-4 py-2.5 rounded-lg text-sm text-slate-400 hover:bg-white/5"
-              >
-                Cancel
-              </button>
-
-              <button
-                type="submit"
-                className="px-4 py-2.5 rounded-lg bg-blue-600 hover:bg-blue-500 text-sm font-medium"
-              >
-                Save Repository
-              </button>
-            </div>
-          </form>
+          </div>
         </div>
       )}
     </div>
