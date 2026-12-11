@@ -5,7 +5,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
-	"strconv"
+	"strings"
 	"time"
 )
 
@@ -72,60 +72,34 @@ func ListRepositories(config *Config, installationID int64) ([]Repository, error
 	return repositories, nil
 }
 
+// nextPage mengembalikan URL halaman berikutnya dari header Link GitHub.
+// URL hanya diterima jika https://api.github.com, karena installation token
+// ikut dikirim ke URL tersebut.
 func nextPage(linkHeader string) string {
-	if linkHeader == "" {
-		return ""
-	}
+	for _, part := range strings.Split(linkHeader, ",") {
+		sections := strings.Split(part, ";")
+		if len(sections) < 2 {
+			continue
+		}
 
-	for _, part := range splitLinks(linkHeader) {
-		var target string
+		target := strings.TrimSpace(sections[0])
+		if len(target) < 3 || target[0] != '<' || target[len(target)-1] != '>' {
+			continue
+		}
+		target = target[1 : len(target)-1]
 
-		for _, section := range splitLinkSections(part) {
-			section = trimSpace(section)
-
-			if len(section) > 0 && section[0] == '<' && section[len(section)-1] == '>' {
-				target = section[1 : len(section)-1]
+		for _, attribute := range sections[1:] {
+			if strings.TrimSpace(attribute) != `rel="next"` {
+				continue
 			}
 
-			if section == `rel="next"` {
-				if _, err := url.ParseRequestURI(target); err == nil {
-					return target
-				}
+			parsed, err := url.Parse(target)
+			if err != nil || parsed.Scheme != "https" || parsed.Host != "api.github.com" {
+				return ""
 			}
+			return target
 		}
 	}
 
 	return ""
-}
-
-func splitLinks(value string) []string {
-	var result []string
-	start := 0
-
-	for i, char := range value {
-		if char == ',' {
-			result = append(result, value[start:i])
-			start = i + 1
-		}
-	}
-
-	return append(result, value[start:])
-}
-
-func splitLinkSections(value string) []string {
-	var result []string
-	start := 0
-
-	for i, char := range value {
-		if char == ';' {
-			result = append(result, value[start:i])
-			start = i + 1
-		}
-	}
-
-	return append(result, value[start:])
-}
-
-func trimSpace(value string) string {
-	return strconv.Quote(value)[1 : len(strconv.Quote(value))-1]
 }

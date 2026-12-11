@@ -23,6 +23,7 @@ import {
   TrendingUp,
   AlertCircle,
 } from "lucide-react";
+import { apiFetch } from "../lib/api";
 
 const API = {
   metrics: "/api/metrics",
@@ -167,7 +168,7 @@ function Dashboard() {
 
     const updateMetrics = async () => {
       try {
-        const response = await fetch(API.metrics, { cache: "no-store" });
+        const response = await apiFetch(API.metrics, { cache: "no-store" });
 
         if (!response.ok) throw new Error("Metrics API unavailable");
 
@@ -205,7 +206,7 @@ function Dashboard() {
 
     const updateHistory = async () => {
       try {
-        const response = await fetch(API.history, { cache: "no-store" });
+        const response = await apiFetch(API.history, { cache: "no-store" });
 
         if (!response.ok) throw new Error("History API unavailable");
 
@@ -299,8 +300,8 @@ function Dashboard() {
 
     try {
       const [metricsResponse, historyResponse] = await Promise.all([
-        fetch(API.metrics, { cache: "no-store" }),
-        fetch(API.history, { cache: "no-store" }),
+        apiFetch(API.metrics, { cache: "no-store" }),
+        apiFetch(API.history, { cache: "no-store" }),
       ]);
 
       if (!metricsResponse.ok || !historyResponse.ok) {

@@ -39,3 +39,6 @@ public/dist/
 *.njsproj
 *.sln
 *.sw?
+
+# Data aplikasi (state, log deploy, build sementara)
+data/

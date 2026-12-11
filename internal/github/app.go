@@ -21,6 +21,7 @@ type Config struct {
 	AppSlug        string
 	BaseURL        string
 	FrontendURL    string
+	WebhookSecret  string
 }
 
 func LoadConfig() (*Config, error) {
@@ -39,6 +40,7 @@ func LoadConfig() (*Config, error) {
 		AppSlug:        os.Getenv("GITHUB_APP_SLUG"),
 		BaseURL:        os.Getenv("APP_BASE_URL"),
 		FrontendURL:    os.Getenv("FRONTEND_URL"),
+		WebhookSecret:  os.Getenv("GITHUB_WEBHOOK_SECRET"),
 	}
 
 	if config.PrivateKeyPath == "" {

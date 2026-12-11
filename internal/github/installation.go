@@ -1,6 +1,7 @@
 package github
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -53,7 +54,7 @@ func ValidateInstallation(config *Config, installationID int64) error {
 	defer resp.Body.Close()
 
 	if resp.StatusCode != http.StatusOK {
-		body, _ := io.ReadAll(resp.Body)
+		body, _ := io.ReadAll(io.LimitReader(resp.Body, 2048))
 		return fmt.Errorf("validasi instalasi gagal: HTTP %d: %s", resp.StatusCode, string(body))
 	}
 
@@ -73,7 +74,23 @@ func ValidateInstallation(config *Config, installationID int64) error {
 	return nil
 }
 
+// CreateInstallationToken membuat token dengan seluruh izin App.
 func CreateInstallationToken(config *Config, installationID int64) (*InstallationToken, error) {
+	return requestInstallationToken(config, installationID, nil)
+}
+
+// CreateRepoReadToken membuat token berumur pendek yang hanya boleh membaca
+// isi (contents) satu repository. Dipakai untuk git clone saat deploy.
+func CreateRepoReadToken(config *Config, installationID int64, repositoryName string) (*InstallationToken, error) {
+	body := map[string]any{
+		"repositories": []string{repositoryName},
+		"permissions":  map[string]string{"contents": "read"},
+	}
+
+	return requestInstallationToken(config, installationID, body)
+}
+
+func requestInstallationToken(config *Config, installationID int64, payload any) (*InstallationToken, error) {
 	if err := ValidateInstallation(config, installationID); err != nil {
 		return nil, err
 	}
@@ -83,10 +100,19 @@ func CreateInstallationToken(config *Config, installationID int64) (*Installatio
 		return nil, err
 	}
 
+	var reader io.Reader
+	if payload != nil {
+		encoded, err := json.Marshal(payload)
+		if err != nil {
+			return nil, err
+		}
+		reader = bytes.NewReader(encoded)
+	}
+
 	endpoint := githubAPIURL + "/app/installations/" +
 		strconv.FormatInt(installationID, 10) + "/access_tokens"
 
-	req, err := http.NewRequest(http.MethodPost, endpoint, nil)
+	req, err := http.NewRequest(http.MethodPost, endpoint, reader)
 	if err != nil {
 		return nil, err
 	}
@@ -94,7 +120,9 @@ func CreateInstallationToken(config *Config, installationID int64) (*Installatio
 	req.Header.Set("Authorization", "Bearer "+appJWT)
 	req.Header.Set("Accept", "application/vnd.github+json")
 	req.Header.Set("X-GitHub-Api-Version", "2022-11-28")
-	req.Header.Set("Content-Type", "application/json")
+	if payload != nil {
+		req.Header.Set("Content-Type", "application/json")
+	}
 
 	client := &http.Client{Timeout: 15 * time.Second}
 
@@ -105,7 +133,7 @@ func CreateInstallationToken(config *Config, installationID int64) (*Installatio
 	defer resp.Body.Close()
 
 	if resp.StatusCode != http.StatusCreated {
-		body, _ := io.ReadAll(resp.Body)
+		body, _ := io.ReadAll(io.LimitReader(resp.Body, 2048))
 		return nil, fmt.Errorf("pembuatan token gagal: HTTP %d: %s", resp.StatusCode, string(body))
 	}
 

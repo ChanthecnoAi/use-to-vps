@@ -1,7 +1,10 @@
 package main
 
 import (
+	"crypto/rand"
+	"crypto/subtle"
 	"embed"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"io/fs"
@@ -9,6 +12,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"os"
 	"os/exec"
 	"runtime"
 	"strconv"
@@ -16,14 +20,23 @@ import (
 	"sync"
 	"time"
 
+	"use-to-vps/internal/api"
+	"use-to-vps/internal/auth"
+	"use-to-vps/internal/deploy"
 	githubapp "use-to-vps/internal/github"
+	"use-to-vps/internal/store"
 
 	"github.com/shirou/gopsutil/v4/cpu"
 	"github.com/shirou/gopsutil/v4/disk"
 	"github.com/shirou/gopsutil/v4/mem"
 )
 
-const address = "127.0.0.1:8080"
+const (
+	defaultAddress = "127.0.0.1:8080"
+	defaultDataDir = "data"
+	githubStateTTL = 10 * time.Minute
+	githubStateKey = "uvps_gh_state"
+)
 
 //go:embed public/dist
 var publicFiles embed.FS
@@ -58,9 +71,9 @@ var (
 	history  []Sample
 	maxItems = 86400
 
-	githubConfig         *githubapp.Config
-	githubMu             sync.RWMutex
-	githubInstallationID int64
+	githubConfig *githubapp.Config
+	appStore     *store.Store
+	secureCookie bool
 )
 
 func main() {
@@ -71,9 +84,45 @@ func main() {
 		log.Fatalf("Konfigurasi GitHub gagal: %v", err)
 	}
 
+	address := envOr("LISTEN_ADDR", defaultAddress)
+	dataDir := envOr("DATA_DIR", defaultDataDir)
+	secureCookie = strings.HasPrefix(githubConfig.BaseURL, "https://")
+
+	authenticator, err := auth.New(os.Getenv("ADMIN_TOKEN"), secureCookie, "/api/github/webhook")
+	if err != nil {
+		log.Fatalf("Konfigurasi login gagal: %v", err)
+	}
+
+	appStore, err = store.Open(dataDir)
+	if err != nil {
+		log.Fatalf("Gagal membuka penyimpanan data: %v", err)
+	}
+
+	var deployManager *deploy.Manager
+	if os.Getenv("DEPLOY_ENABLED") == "true" {
+		if err := deploy.Tools(); err != nil {
+			log.Fatalf("Deploy diaktifkan tetapi alat belum siap: %v", err)
+		}
+
+		deployManager, err = deploy.NewManager(deploy.Options{
+			DataDir: dataDir,
+			Memory:  envOr("DEPLOY_MEMORY", "512m"),
+			CPUs:    envOr("DEPLOY_CPUS", "1"),
+		}, appStore, repositoryToken)
+		if err != nil {
+			log.Fatalf("Konfigurasi deploy gagal: %v", err)
+		}
+	} else {
+		log.Printf("Fitur deploy nonaktif. Set DEPLOY_ENABLED=true untuk mengaktifkannya.")
+	}
+
 	go startMonitoring()
 
 	mux := http.NewServeMux()
+
+	mux.HandleFunc("/api/login", authenticator.Login)
+	mux.HandleFunc("/api/logout", authenticator.Logout)
+	mux.HandleFunc("/api/session", sessionHandler)
 
 	mux.HandleFunc("/api/metrics", metricsHandler)
 	mux.HandleFunc("/api/history", historyHandler)
@@ -81,6 +130,8 @@ func main() {
 	mux.HandleFunc("/api/github/connect", githubConnectHandler)
 	mux.HandleFunc("/api/github/callback", githubCallbackHandler)
 	mux.HandleFunc("/api/github/repositories", githubRepositoriesHandler)
+
+	(&api.API{Store: appStore, GitHub: githubConfig, Deploys: deployManager}).Register(mux)
 
 	staticFiles, err := fs.Sub(publicFiles, "public/dist")
 	if err != nil {
@@ -116,24 +167,101 @@ func main() {
 		log.Fatalf("Gagal menjalankan server: %v", err)
 	}
 
+	warnIfExposed(address)
+
 	serverURL := "http://" + address
 	log.Printf("Use To VPS berjalan di %s", serverURL)
 
-	go func() {
-		time.Sleep(300 * time.Millisecond)
-		if err := openBrowser(serverURL); err != nil {
-			log.Printf("Buka browser secara manual: %s", serverURL)
-		}
-	}()
+	if os.Getenv("OPEN_BROWSER") != "false" {
+		go func() {
+			time.Sleep(300 * time.Millisecond)
+			if err := openBrowser(serverURL); err != nil {
+				log.Printf("Buka browser secara manual: %s", serverURL)
+			}
+		}()
+	}
 
 	server := &http.Server{
-		Handler:           mux,
+		Handler:           securityHeaders(authenticator.Middleware(mux)),
 		ReadHeaderTimeout: 10 * time.Second,
+		ReadTimeout:       30 * time.Second,
+		WriteTimeout:      60 * time.Second,
+		IdleTimeout:       120 * time.Second,
 	}
 
 	if err := server.Serve(listener); err != nil && err != http.ErrServerClosed {
 		log.Fatal(err)
 	}
+}
+
+func envOr(key, fallback string) string {
+	if value := strings.TrimSpace(os.Getenv(key)); value != "" {
+		return value
+	}
+
+	return fallback
+}
+
+func warnIfExposed(address string) {
+	host, _, err := net.SplitHostPort(address)
+	if err != nil {
+		return
+	}
+
+	if ip := net.ParseIP(host); host == "localhost" || (ip != nil && ip.IsLoopback()) {
+		return
+	}
+
+	log.Printf("PERINGATAN: server mendengarkan di %s (bukan loopback). Pasang HTTPS lewat reverse proxy dan jangan buka port ini langsung ke internet.", address)
+}
+
+// repositoryToken membuat token baca-saja untuk satu repository ("owner/nama").
+func repositoryToken(repository string) (string, error) {
+	installationID := appStore.InstallationID()
+	if installationID == 0 {
+		return "", fmt.Errorf("GitHub belum terhubung")
+	}
+
+	_, name, ok := strings.Cut(repository, "/")
+	if !ok || name == "" {
+		return "", fmt.Errorf("nama repository tidak valid")
+	}
+
+	token, err := githubapp.CreateRepoReadToken(githubConfig, installationID, name)
+	if err != nil {
+		return "", err
+	}
+
+	return token.Token, nil
+}
+
+func securityHeaders(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		h := w.Header()
+		h.Set("X-Content-Type-Options", "nosniff")
+		h.Set("X-Frame-Options", "DENY")
+		h.Set("Referrer-Policy", "same-origin")
+		h.Set("Content-Security-Policy",
+			"default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; "+
+				"script-src 'self'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'")
+
+		if strings.HasPrefix(r.URL.Path, "/api/") {
+			h.Set("Cache-Control", "no-store")
+		}
+
+		next.ServeHTTP(w, r)
+	})
+}
+
+func sessionHandler(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+
+	// Sampai di sini berarti middleware sudah memverifikasi sesi.
+	w.Header().Set("Content-Type", "application/json")
+	json.NewEncoder(w).Encode(map[string]bool{"authenticated": true})
 }
 
 func startMonitoring() {
@@ -278,9 +406,26 @@ func githubConnectHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	buf := make([]byte, 16)
+	if _, err := rand.Read(buf); err != nil {
+		http.Error(w, "Gagal membuat state", http.StatusInternalServerError)
+		return
+	}
+	state := hex.EncodeToString(buf)
+
+	http.SetCookie(w, &http.Cookie{
+		Name:     githubStateKey,
+		Value:    state,
+		Path:     "/api/github",
+		MaxAge:   int(githubStateTTL.Seconds()),
+		HttpOnly: true,
+		Secure:   secureCookie,
+		SameSite: http.SameSiteLaxMode,
+	})
+
 	installURL := "https://github.com/apps/" +
 		url.PathEscape(githubConfig.AppSlug) +
-		"/installations/new"
+		"/installations/new?state=" + url.QueryEscape(state)
 
 	http.Redirect(w, r, installURL, http.StatusFound)
 }
@@ -290,6 +435,23 @@ func githubCallbackHandler(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
+
+	cookie, err := r.Cookie(githubStateKey)
+	given := r.URL.Query().Get("state")
+	if err != nil || cookie.Value == "" ||
+		subtle.ConstantTimeCompare([]byte(cookie.Value), []byte(given)) != 1 {
+		http.Error(w, "State tidak valid atau kedaluwarsa. Mulai ulang dari tombol Connect GitHub.", http.StatusBadRequest)
+		return
+	}
+
+	http.SetCookie(w, &http.Cookie{
+		Name:     githubStateKey,
+		Path:     "/api/github",
+		MaxAge:   -1,
+		HttpOnly: true,
+		Secure:   secureCookie,
+		SameSite: http.SameSiteLaxMode,
+	})
 
 	installationID, err := strconv.ParseInt(
 		r.URL.Query().Get("installation_id"),
@@ -307,9 +469,11 @@ func githubCallbackHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	githubMu.Lock()
-	githubInstallationID = installationID
-	githubMu.Unlock()
+	if err := appStore.SetInstallationID(installationID); err != nil {
+		log.Printf("Gagal menyimpan installation ID: %v", err)
+		http.Error(w, "Gagal menyimpan koneksi GitHub", http.StatusInternalServerError)
+		return
+	}
 
 	http.Redirect(w, r, "/project?github=connected", http.StatusFound)
 }
@@ -320,10 +484,7 @@ func githubRepositoriesHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	githubMu.RLock()
-	installationID := githubInstallationID
-	githubMu.RUnlock()
-
+	installationID := appStore.InstallationID()
 	if installationID == 0 {
 		http.Error(w, "GitHub belum terhubung", http.StatusConflict)
 		return

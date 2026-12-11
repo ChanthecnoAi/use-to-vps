@@ -16,10 +16,37 @@ import {
   ArrowRight,
   Lock,
   Globe,
+  Rocket,
+  FileText,
 } from "lucide-react";
+import { apiFetch, readError } from "../lib/api";
 
 const API = "/api/github";
 const GitHubIcon = GitBranch;
+
+const statusTones = {
+  ok: "bg-emerald-500/10 text-emerald-400",
+  bad: "bg-red-500/10 text-red-400",
+  busy: "bg-blue-500/10 text-blue-400",
+  info: "bg-slate-500/10 text-slate-300",
+  warn: "bg-amber-500/10 text-amber-400",
+};
+
+const isActive = (project) =>
+  project.deployment?.status === "queued" ||
+  project.deployment?.status === "building";
+
+function statusInfo(project) {
+  const status = project.deployment?.status;
+
+  if (status === "running") return { label: "Running", tone: "ok" };
+  if (status === "failed") return { label: "Failed", tone: "bad" };
+  if (status === "queued") return { label: "Queued", tone: "busy" };
+  if (status === "building") return { label: "Building", tone: "busy" };
+  if (project.repository) return { label: "Connected", tone: "info" };
+
+  return { label: "Not Connected", tone: "warn" };
+}
 
 function Project() {
   const [projects, setProjects] = useState([]);
@@ -37,13 +64,17 @@ function Project() {
   const [checking, setChecking] = useState(true);
   const [error, setError] = useState("");
   const [success, setSuccess] = useState("");
+  const [deployEnabled, setDeployEnabled] = useState(false);
+  const [port, setPort] = useState("3000");
+  const [logsProject, setLogsProject] = useState(null);
+  const [logText, setLogText] = useState("");
 
   const loadRepositories = async () => {
     setLoading(true);
     setError("");
 
     try {
-      const response = await fetch(`${API}/repositories`);
+      const response = await apiFetch(`${API}/repositories`);
 
       if (response.status === 409) {
         setGithubConnected(false);
@@ -68,6 +99,49 @@ function Project() {
     }
   };
 
+  const loadProjects = async () => {
+    try {
+      const response = await apiFetch("/api/projects");
+
+      if (!response.ok) {
+        throw new Error(await readError(response, "Gagal memuat project."));
+      }
+
+      const data = await response.json();
+
+      setProjects(data.projects || []);
+      setDeployEnabled(Boolean(data.deploy_enabled));
+    } catch (err) {
+      setError(err.message || "Terjadi kesalahan koneksi.");
+    }
+  };
+
+  const hasActiveDeploy = projects.some(isActive);
+
+  useEffect(() => {
+    if (!hasActiveDeploy) return undefined;
+
+    const timer = setInterval(loadProjects, 3000);
+    return () => clearInterval(timer);
+  }, [hasActiveDeploy]);
+
+  useEffect(() => {
+    if (!logsProject) return undefined;
+
+    const fetchLogs = async () => {
+      try {
+        const response = await apiFetch(`/api/projects/${logsProject.id}/logs`);
+        if (response.ok) setLogText(await response.text());
+      } catch {
+        // abaikan; percobaan berikutnya akan mengulang
+      }
+    };
+
+    fetchLogs();
+    const timer = setInterval(fetchLogs, 3000);
+    return () => clearInterval(timer);
+  }, [logsProject]);
+
   useEffect(() => {
     const initialize = async () => {
       const params = new URLSearchParams(window.location.search);
@@ -78,7 +152,7 @@ function Project() {
         window.history.replaceState({}, "", "/project");
       }
 
-      await loadRepositories();
+      await Promise.all([loadRepositories(), loadProjects()]);
       setChecking(false);
     };
 
@@ -89,39 +163,37 @@ function Project() {
     window.location.href = `${API}/connect`;
   };
 
-  const createProject = (e) => {
+  const createProject = async (e) => {
     e.preventDefault();
 
-    if (!projectName.trim()) return;
-
     const name = projectName.trim();
+    if (!name) return;
 
-    if (projects.some((project) => project.name === name)) {
-      setError("Nama project sudah digunakan.");
-      return;
+    try {
+      const response = await apiFetch("/api/projects", {
+        method: "POST",
+        body: JSON.stringify({ name, description: description.trim() }),
+      });
+
+      if (!response.ok) {
+        setError(await readError(response, "Gagal membuat project."));
+        return;
+      }
+
+      await loadProjects();
+      setProjectName("");
+      setDescription("");
+      setError("");
+      setShowCreate(false);
+    } catch {
+      setError("Tidak dapat terhubung ke server.");
     }
-
-    const project = {
-      id: Date.now(),
-      name,
-      description: description.trim() || "No description provided",
-      path: `/opt/chanthecno/projects/${name}`,
-      repository: null,
-      branch: "",
-      language: "Unknown",
-      status: "Not Connected",
-    };
-
-    setProjects((current) => [project, ...current]);
-    setProjectName("");
-    setDescription("");
-    setError("");
-    setShowCreate(false);
   };
 
   const openConnect = async (project) => {
     setSelectedProject(project);
     setSelectedRepository(null);
+    setPort(String(project.port || 3000));
     setRepoSearch("");
     setError("");
     setShowConnect(true);
@@ -131,35 +203,84 @@ function Project() {
     }
   };
 
-  const saveRepository = () => {
+  const saveRepository = async () => {
     if (!selectedProject || !selectedRepository) return;
 
-    setProjects((current) =>
-      current.map((project) =>
-        project.id === selectedProject.id
-          ? {
-              ...project,
-              repository: selectedRepository.full_name,
-              repositoryUrl: selectedRepository.html_url,
-              cloneUrl: selectedRepository.clone_url,
-              branch: selectedRepository.default_branch,
-              language: selectedRepository.language || "Unknown",
-              status: "Connected",
-            }
-          : project,
-      ),
-    );
+    try {
+      const response = await apiFetch(
+        `/api/projects/${selectedProject.id}/repository`,
+        {
+          method: "PUT",
+          body: JSON.stringify({
+            full_name: selectedRepository.full_name,
+            port: Number(port) || 3000,
+          }),
+        },
+      );
 
-    setShowConnect(false);
-    setSelectedProject(null);
-    setSelectedRepository(null);
-    setSuccess("Repository berhasil dihubungkan ke project.");
+      if (!response.ok) {
+        setError(await readError(response, "Gagal menghubungkan repository."));
+        return;
+      }
+
+      await loadProjects();
+      setShowConnect(false);
+      setSelectedProject(null);
+      setSelectedRepository(null);
+      setError("");
+      setSuccess("Repository berhasil dihubungkan ke project.");
+    } catch {
+      setError("Tidak dapat terhubung ke server.");
+    }
   };
 
-  const deleteProject = (id) => {
-    if (!window.confirm("Hapus project dari dashboard?")) return;
+  const deployProject = async (project) => {
+    setError("");
 
-    setProjects((current) => current.filter((project) => project.id !== id));
+    try {
+      const response = await apiFetch(`/api/projects/${project.id}/deploy`, {
+        method: "POST",
+      });
+
+      if (!response.ok) {
+        setError(await readError(response, "Gagal memulai deploy."));
+        return;
+      }
+
+      await loadProjects();
+      setSuccess(`Deploy ${project.name} dimulai.`);
+    } catch {
+      setError("Tidak dapat terhubung ke server.");
+    }
+  };
+
+  const openLogs = (project) => {
+    setLogText("");
+    setLogsProject(project);
+  };
+
+  const deleteProject = async (project) => {
+    if (
+      !window.confirm(
+        `Hapus project "${project.name}"? Container dan image Docker-nya ikut dihapus.`,
+      )
+    )
+      return;
+
+    try {
+      const response = await apiFetch(`/api/projects/${project.id}`, {
+        method: "DELETE",
+      });
+
+      if (!response.ok) {
+        setError(await readError(response, "Gagal menghapus project."));
+        return;
+      }
+
+      await loadProjects();
+    } catch {
+      setError("Tidak dapat terhubung ke server.");
+    }
   };
 
   const filteredProjects = projects.filter((project) =>
@@ -284,6 +405,7 @@ function Project() {
           <div className="flex items-center gap-3">
             <button
               onClick={async () => {
+                await loadProjects();
                 const connected = await loadRepositories();
                 if (!connected) setError("GitHub connection is unavailable.");
               }}
@@ -420,7 +542,7 @@ function Project() {
                     <td className="px-5 py-5">
                       {project.repository ? (
                         <a
-                          href={project.repositoryUrl}
+                          href={project.repository_url}
                           target="_blank"
                           rel="noreferrer"
                           className="flex items-center gap-2 text-xs text-blue-400 hover:text-blue-300"
@@ -440,16 +562,36 @@ function Project() {
                       {project.branch || "—"}
                     </td>
                     <td className="px-5 py-5 text-xs text-slate-400">
-                      {project.language}
+                      {project.language || "—"}
                     </td>
 
                     <td className="px-5 py-5">
-                      <span
-                        className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md text-[10px] ${project.status === "Connected" ? "bg-emerald-500/10 text-emerald-400" : "bg-amber-500/10 text-amber-400"}`}
-                      >
-                        <span className="w-1.5 h-1.5 rounded-full bg-current" />
-                        {project.status}
-                      </span>
+                      {(() => {
+                        const info = statusInfo(project);
+
+                        return (
+                          <>
+                            <span
+                              title={project.deployment?.error || ""}
+                              className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md text-[10px] ${statusTones[info.tone]}`}
+                            >
+                              <span className="w-1.5 h-1.5 rounded-full bg-current" />
+                              {info.label}
+                            </span>
+                            {project.deployment?.status === "running" && (
+                              <p className="text-[10px] text-slate-500 mt-1.5">
+                                127.0.0.1:{project.host_port}
+                              </p>
+                            )}
+                            {project.deployment?.status === "failed" &&
+                              project.deployment?.error && (
+                                <p className="text-[10px] text-red-400/80 mt-1.5 max-w-[220px] truncate">
+                                  {project.deployment.error}
+                                </p>
+                              )}
+                          </>
+                        );
+                      })()}
                     </td>
 
                     <td className="px-5 py-5">
@@ -462,14 +604,31 @@ function Project() {
                           <Link2 size={16} />
                         </button>
                         <button
-                          title="Git Pull"
-                          disabled={!project.repository}
-                          className="p-2 rounded-lg text-slate-400 hover:text-emerald-400 disabled:opacity-30 transition"
+                          onClick={() => deployProject(project)}
+                          title={
+                            deployEnabled
+                              ? "Deploy"
+                              : "Deploy nonaktif (set DEPLOY_ENABLED=true)"
+                          }
+                          disabled={
+                            !project.repository ||
+                            !deployEnabled ||
+                            isActive(project)
+                          }
+                          className="p-2 rounded-lg text-slate-400 hover:text-emerald-400 hover:bg-emerald-500/10 disabled:opacity-30 transition"
                         >
-                          <RefreshCw size={16} />
+                          <Rocket size={16} />
                         </button>
                         <button
-                          onClick={() => deleteProject(project.id)}
+                          onClick={() => openLogs(project)}
+                          title="Deploy Logs"
+                          disabled={!project.deployment}
+                          className="p-2 rounded-lg text-slate-400 hover:text-blue-400 hover:bg-blue-500/10 disabled:opacity-30 transition"
+                        >
+                          <FileText size={16} />
+                        </button>
+                        <button
+                          onClick={() => deleteProject(project)}
                           title="Remove Project"
                           className="p-2 rounded-lg text-slate-400 hover:text-red-400 hover:bg-red-500/10 transition"
                         >
@@ -677,6 +836,24 @@ function Project() {
                   </div>
                 )}
 
+                <div className="mt-4 flex items-center gap-3">
+                  <label
+                    htmlFor="container-port"
+                    className="text-xs text-slate-400 shrink-0"
+                  >
+                    Port aplikasi di container
+                  </label>
+                  <input
+                    id="container-port"
+                    type="number"
+                    min="1"
+                    max="65535"
+                    value={port}
+                    onChange={(e) => setPort(e.target.value)}
+                    className="w-24 bg-[#0b1220] border border-[#263247] rounded-lg px-3 py-2 text-xs outline-none focus:border-blue-500"
+                  />
+                </div>
+
                 <div className="flex justify-between items-center gap-3 mt-6">
                   <button
                     onClick={loadRepositories}
@@ -705,6 +882,28 @@ function Project() {
                 </div>
               </>
             )}
+          </div>
+        </div>
+      )}
+
+      {logsProject && (
+        <div className="fixed inset-0 z-[100] bg-black/70 flex items-center justify-center p-5">
+          <div className="w-full max-w-3xl bg-[#111a2a] border border-[#263247] rounded-2xl p-6 shadow-2xl">
+            <div className="flex items-center justify-between mb-4">
+              <h2 className="text-lg font-semibold">
+                Deploy Logs — {logsProject.name}
+              </h2>
+              <button
+                onClick={() => setLogsProject(null)}
+                className="p-2 rounded-lg hover:bg-white/5 text-slate-400"
+              >
+                <X size={18} />
+              </button>
+            </div>
+
+            <pre className="h-[420px] overflow-auto whitespace-pre-wrap break-all bg-[#0b1220] border border-[#263247] rounded-lg p-4 text-[11px] leading-5 text-slate-300">
+              {logText || "Belum ada log."}
+            </pre>
           </div>
         </div>
       )}

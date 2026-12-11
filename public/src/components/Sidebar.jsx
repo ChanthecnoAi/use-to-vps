@@ -1,4 +1,4 @@
-import { LayoutDashboard, Folder, Database, Server } from "lucide-react";
+import { LayoutDashboard, Folder, Database, Server, LogOut } from "lucide-react";
 import { useNavigate, useLocation } from "react-router-dom";
 
 import LogoChanthecno from "../assets/chanthecno.png";
@@ -10,7 +10,7 @@ const menuItems = [
   { name: "Server", icon: Server, path: "/server" },
 ];
 
-function Sidebar() {
+function Sidebar({ onLogout }) {
   const navigate = useNavigate();
   const location = useLocation();
 
@@ -80,6 +80,16 @@ function Sidebar() {
           );
         })}
       </nav>
+
+      <div className="mt-auto px-3 py-4 border-t border-white/10">
+        <button
+          onClick={onLogout}
+          className="flex items-center gap-3 w-full px-3 py-2.5 rounded-md text-[13px] text-left text-gray-400 hover:bg-white/5 hover:text-white transition-all duration-200"
+        >
+          <LogOut size={17} strokeWidth={1.7} />
+          <span>Logout</span>
+        </button>
+      </div>
     </aside>
   );
 }
