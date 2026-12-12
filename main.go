@@ -88,7 +88,12 @@ func main() {
 	dataDir := envOr("DATA_DIR", defaultDataDir)
 	secureCookie = strings.HasPrefix(githubConfig.BaseURL, "https://")
 
-	authenticator, err := auth.New(os.Getenv("ADMIN_TOKEN"), secureCookie, "/api/github/webhook")
+	authenticator, err := auth.New(
+		os.Getenv("ADMIN_TOKEN"),
+		secureCookie,
+		"/api/github/webhook",
+		"/api/github/callback",
+	)
 	if err != nil {
 		log.Fatalf("Konfigurasi login gagal: %v", err)
 	}
